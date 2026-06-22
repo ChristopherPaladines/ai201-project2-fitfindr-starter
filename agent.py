@@ -18,7 +18,17 @@ Usage (once implemented):
     print(result["error"])   # None on success
 """
 
+import json
+import os
+
+from dotenv import load_dotenv
+from groq import Groq
+
 from tools import search_listings, suggest_outfit, create_fit_card
+
+load_dotenv()
+
+_MODEL = "llama-3.3-70b-versatile"
 
 
 # ── session state ─────────────────────────────────────────────────────────────
@@ -92,9 +102,57 @@ def run_agent(query: str, wardrobe: dict) -> dict:
     Before writing code, complete the Planning Loop and State Management sections
     of planning.md — your implementation should match what you described there.
     """
-    # TODO: implement the planning loop
+    # Step 1: Initialize session
     session = _new_session(query, wardrobe)
-    session["error"] = "Planning loop not yet implemented."
+
+    # Step 2: Parse the query with the LLM to extract structured parameters
+    client = Groq(api_key=os.environ.get("GROQ_API_KEY"))
+    parse_prompt = (
+        'Extract search parameters from this clothing query. Return JSON only, no extra text.\n'
+        'Fields:\n'
+        '- "description": keywords describing the item (string)\n'
+        '- "size": size string if mentioned (e.g. "M", "8"), or null\n'
+        '- "max_price": maximum price as a number if mentioned, or null\n\n'
+        f'Query: "{query}"\n\n'
+        'Example: {"description": "vintage graphic tee", "size": "M", "max_price": 30.0}'
+    )
+    parse_resp = client.chat.completions.create(
+        model=_MODEL,
+        messages=[{"role": "user", "content": parse_prompt}],
+        temperature=0,
+    )
+    try:
+        parsed = json.loads(parse_resp.choices[0].message.content.strip())
+    except (json.JSONDecodeError, KeyError):
+        parsed = {"description": query, "size": None, "max_price": None}
+
+    session["parsed"] = parsed
+
+    # Step 3: Search listings; stop early if nothing matches
+    results = search_listings(
+        description=parsed.get("description", query),
+        size=parsed.get("size"),
+        max_price=parsed.get("max_price"),
+    )
+    session["search_results"] = results
+
+    if not results:
+        session["error"] = (
+            "No listings matched your search. "
+            "Try adjusting your keywords, size, or price limit."
+        )
+        return session
+
+    # Step 4: Pick the top result
+    session["selected_item"] = results[0]
+
+    # Step 5: Get outfit suggestion
+    session["outfit_suggestion"] = suggest_outfit(results[0], wardrobe)
+
+    # Step 6: Generate fit card
+    session["fit_card"] = create_fit_card(session["outfit_suggestion"], results[0])
+
+    # Step 7: Return completed session
     return session
 
 
